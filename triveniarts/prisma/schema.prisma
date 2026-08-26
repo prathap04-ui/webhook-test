@@ -1,0 +1,561 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id            String    @id
+  name          String
+  email         String
+  emailVerified Boolean   @default(false)
+  image         String?
+  role          SignUpRole
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  sessions      Session[]
+  accounts      Account[]
+  
+  // ---- Store relations ----
+  cart          Cart?
+  orders        Order[]
+  addresses     Address[]
+  reviews       Review[]
+  wishlistItems WishlistItem[]
+
+  @@unique([email])
+  @@map("user")
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([token])
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum SignUpRole {
+  ADMIN
+  CUSTOMER
+}
+
+enum OrderStatus {
+  PENDING // created, awaiting token advance payment
+  TOKEN_PAID // advance paid — customer connected with artisan to negotiate final price
+  IN_NEGOTIATION // customer and artisan discussing final price/specs directly
+  IN_PROGRESS // final price agreed, artisan is crafting/sourcing the piece
+  PACKED // piece complete and packed — balance payment requested
+  AWAITING_BALANCE_PAYMENT // balance payment link sent, waiting on customer
+  PAID // balance paid in full — ready to ship
+  SHIPPED
+  DELIVERED
+  CANCELLED // customer backed out, or asked for COD (never offered) — order will not ship
+  REFUNDED
+}
+
+enum PaymentPurpose {
+  TOKEN_ADVANCE // the initial commitment payment at checkout
+  BALANCE // the final payment once the piece is packed and priced
+}
+
+enum PaymentStatus {
+  PENDING
+  AUTHORIZED
+  CAPTURED
+  FAILED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum AddressType {
+  SHIPPING
+  BILLING
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED_AMOUNT
+  FREE_SHIPPING
+}
+
+
+// ============================================================================
+// PRODUCT CATALOG
+// ============================================================================
+
+model Category {
+  id       String     @id @default(cuid())
+  slug     String     @unique
+  name     String
+  parentId String?
+  parent   Category?  @relation("CategoryToSubcategory", fields: [parentId], references: [id], onDelete: SetNull)
+  children Category[] @relation("CategoryToSubcategory")
+
+  products Product[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([parentId])
+  @@map("category")
+}
+
+model Product {
+  id     String @id @default(cuid())
+  slug   String @unique
+  name   String
+  detail String // short tagline, e.g. "Handcrafted Nataraja Idol"
+
+  price    Int // stored in smallest currency unit (paise) to avoid float errors
+  oldPrice Int?
+
+  tag String // e.g. "Bestseller", "New", "Limited Edition"
+
+  images      String[] // array of image URLs
+  description String   @db.Text
+
+  // Physical attributes specific to bronze idols
+  heightInches Decimal @db.Decimal(6, 2)
+  weightKg     Decimal @db.Decimal(6, 2)
+  materialType String // e.g. "Bronze", "Panchaloha", "Brass"
+
+  // GST / invoicing (India) — mandatory per-product fields under CGST Rule 46.
+  // Bronze idols can legitimately fall under different HSN chapters (9703
+  // for hand-sculpted "original sculptures", 8306 for mass-produced
+  // statuettes/ornaments of base metal), so this is set per-product rather
+  // than hardcoded — verify the correct code and slab with your CA per SKU.
+  hsnCode String // 4 or 6 digits depending on annual turnover; store 6 and truncate at display if needed
+  gstRate Decimal @default(5.00) @db.Decimal(4, 2) // percentage, e.g. 5.00 = 5%
+
+  sku      String  @unique
+  stock    Int     @default(0)
+  isActive Boolean @default(true)
+
+  categoryId String?
+  category   Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  cartItems      CartItem[]
+  orderItems     OrderItem[]
+  reviews        Review[]
+  wishlistItems  WishlistItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([categoryId])
+  @@index([isActive])
+  @@map("product")
+}
+
+model Review {
+  id      String @id @default(cuid())
+  rating  Int // 1-5
+  title   String?
+  comment String? @db.Text
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  isVerifiedPurchase Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([productId, userId]) // one review per user per product
+  @@index([productId])
+  @@map("review")
+}
+
+// ============================================================================
+// CART
+// ============================================================================
+
+model Cart {
+  id String @id @default(cuid())
+
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  items CartItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("cart")
+}
+
+model CartItem {
+  id String @id @default(cuid())
+
+  cartId String
+  cart   Cart   @relation(fields: [cartId], references: [id], onDelete: Cascade)
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  quantity Int @default(1)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([cartId, productId]) // same product collapses into one row, qty increments
+  @@index([productId])
+  @@map("cart_item")
+}
+
+// ============================================================================
+// WISHLIST
+// ============================================================================
+
+model WishlistItem {
+  id String @id @default(cuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([userId, productId])
+  @@index([productId])
+  @@map("wishlist_item")
+}
+
+// ============================================================================
+// ADDRESS
+// ============================================================================
+
+model Address {
+  id String @id @default(cuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  type AddressType @default(SHIPPING)
+
+  fullName    String
+  phone       String
+  line1       String
+  line2       String?
+  city        String
+  state       String
+  stateCode   String // 2-digit GST state code (e.g. "33" = Tamil Nadu, "29" = Karnataka) — required to determine CGST+SGST vs IGST on any order shipped here
+  postalCode  String
+  country     String  @default("IN")
+  isDefault   Boolean @default(false)
+
+  // Optional — set when the buyer is a business wanting Input Tax Credit.
+  // Per Rule 46, B2C sales of ₹50,000+ still require buyer name/address/state
+  // even without a GSTIN.
+  gstin String?
+
+  shippingOrders Order[] @relation("ShippingAddress")
+  billingOrders  Order[] @relation("BillingAddress")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@map("address")
+}
+
+// ============================================================================
+// DISCOUNT / COUPON
+// ============================================================================
+
+model Discount {
+  id   String @id @default(cuid())
+  code String @unique
+
+  type  DiscountType
+  value Int // percentage (0-100) or fixed amount in paise, depending on `type`
+
+  minOrderAmount Int? // minimum cart subtotal in paise required to apply
+  maxUses        Int? // total redemption cap, null = unlimited
+  usedCount      Int  @default(0)
+
+  startsAt  DateTime?
+  expiresAt DateTime?
+  isActive  Boolean   @default(true)
+
+  orders Order[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("discount")
+}
+
+// ============================================================================
+// ORDER
+// ============================================================================
+
+model Order {
+  id          String @id @default(cuid())
+  orderNumber String @unique // human-readable, e.g. "ORD-2026-00001"
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  status OrderStatus @default(PENDING)
+
+  items    OrderItem[]
+  payments Payment[] // token advance + balance — see PaymentPurpose
+
+  // Pricing at checkout time, based on listed catalogue prices. This is an
+  // ESTIMATE shown to the customer before negotiation — not a promise. The
+  // token advance is calculated from these figures (see tokenAdvanceAmount),
+  // but the actual amount owed is only fixed once the artisan and customer
+  // agree a final price (see finalTotal, set when status -> PACKED).
+  estimatedSubtotal       Int // sum of line items at listed price, in paise, EXCLUSIVE of GST
+  estimatedDiscountAmount Int @default(0)
+  estimatedShippingAmount Int @default(0)
+  estimatedTaxAmount      Int @default(0)
+  estimatedTotal          Int // estimatedSubtotal - estimatedDiscountAmount + estimatedShippingAmount + estimatedTaxAmount
+
+  // The token advance — calculated from size/weight (see src/lib/token-advance.ts),
+  // charged at checkout via a TOKEN_ADVANCE Payment. Never the final price.
+  tokenAdvanceAmount Int
+
+  // Set once the artisan and customer agree a final price and the piece is
+  // packed (status -> PACKED). Null until then. balanceDue = finalTotal -
+  // tokenAdvanceAmount, charged via a BALANCE Payment before shipping.
+  finalTotal      Int? // in paise, INCLUSIVE of final GST — null until negotiation concludes
+  finalTotalSetAt DateTime?
+
+  // GST invoicing (India) — captured at order time since the seller's GSTIN,
+  // and whether a sale is intra-state (CGST+SGST) or inter-state (IGST), can
+  // only be determined from the shipping address's state at the moment of
+  // purchase. Snapshotted here for the same reason OrderItem snapshots price:
+  // an issued invoice must never change retroactively. GST on the FINAL
+  // invoice is recomputed against finalTotal once negotiation concludes —
+  // these fields hold the estimate until then.
+  placeOfSupplyState String // state code the sale is deemed supplied to, e.g. "TN", "KA"
+  isInterState        Boolean // true => IGST applies; false => CGST + SGST split
+  cgstAmount          Int     @default(0) // in paise
+  sgstAmount          Int     @default(0) // in paise
+  igstAmount          Int     @default(0) // in paise
+  sellerGstin         String // seller's GSTIN as of this invoice, snapshotted from TaxProfile
+
+  discountId String?
+  discount   Discount? @relation(fields: [discountId], references: [id], onDelete: SetNull)
+
+  shippingAddressId String
+  shippingAddress   Address @relation("ShippingAddress", fields: [shippingAddressId], references: [id], onDelete: Restrict)
+
+  billingAddressId String?
+  billingAddress   Address? @relation("BillingAddress", fields: [billingAddressId], references: [id], onDelete: SetNull)
+
+  notes String? @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("order")
+}
+
+// Snapshot of product details at time of purchase — never joins live Product
+// pricing after the fact, so historical orders stay accurate even if the
+// product is later repriced, renamed, or deleted.
+model OrderItem {
+  id String @id @default(cuid())
+
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  productId String?
+  product   Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  // Snapshot fields (immutable copy at purchase time)
+  nameSnapshot   String
+  skuSnapshot    String
+  imageSnapshot  String?
+  priceSnapshot  Int // unit price in paise at time of order, EXCLUSIVE of GST
+  heightInchesSnapshot Decimal @db.Decimal(6, 2)
+  weightKgSnapshot     Decimal @db.Decimal(6, 2)
+  materialTypeSnapshot String
+
+  // GST snapshot — the rate/code charged on this line at time of sale.
+  // Required on every GST invoice line under CGST Rule 46.
+  hsnCodeSnapshot String
+  gstRateSnapshot Decimal @db.Decimal(4, 2) // percentage charged on this line
+  gstAmountSnapshot Int @default(0) // total GST in paise for this line (lineTotal's tax component)
+
+  quantity Int
+  lineTotal Int // priceSnapshot * quantity, EXCLUSIVE of GST
+
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+  @@index([productId])
+  @@map("order_item")
+}
+
+model Payment {
+  id String @id @default(cuid())
+
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  purpose PaymentPurpose // TOKEN_ADVANCE or BALANCE — an order has at most one of each
+
+  provider        String // e.g. "razorpay", "stripe"
+  providerPaymentId String? // gateway's transaction/payment id
+  method          String? // e.g. "card", "upi", "netbanking"
+
+  amount   Int // in paise
+  currency String @default("INR")
+  status   PaymentStatus @default(PENDING)
+
+  rawResponse Json? // full gateway webhook/response payload for audits
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // An order can have at most one TOKEN_ADVANCE payment and one BALANCE
+  // payment — enforced here rather than left to application logic alone.
+  @@unique([orderId, purpose])
+  @@map("payment")
+}
+
+// ============================================================================
+// ARTISAN CONTACT
+// ============================================================================
+
+// Single-row table (like TaxProfile) holding the one artisan/manufacturer's
+// contact details. Shown to the customer in the token-advance disclosure
+// dialog and sent by email after checkout, so they can discuss final price
+// and specs directly. If you ever work with more than one artisan, this
+// becomes a real per-Product or per-Order relation instead of a singleton.
+model ArtisanContact {
+  id String @id @default(cuid())
+
+  name  String
+  phone String
+  email String
+
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("artisan_contact")
+}
+
+// ============================================================================
+// GST / TAX PROFILE
+// ============================================================================
+
+// Single-row table holding the seller's own GST registration details, used
+// to populate the mandatory GSTIN field on every invoice (Rule 46, CGST
+// Rules). A real multi-entity setup would key this by warehouse/legal
+// entity; for a single-store setup, keep exactly one row.
+model TaxProfile {
+  id String @id @default(cuid())
+
+  legalName      String
+  gstin          String // e.g. "33AABFS8327B1ZK"
+  registeredState String // full state name, for display on invoices
+  stateCode      String // 2-digit GST state code of the registered address — the "home" state used to decide inter vs intra-state on every order
+  addressLine    String
+  city           String
+  postalCode     String
+
+  isActive Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("tax_profile")
+}
+
+// ============================================================================
+// ANALYTICS — CONVERSION TRACKING
+// ============================================================================
+
+// Minimal session/event table to make "conversion rate" a real, computed
+// number instead of a hardcoded stat. Deliberately lightweight (no full
+// analytics pipeline) — just enough to count sessions vs. sessions that
+// completed an order, per day.
+model PageView {
+  id String @id @default(cuid())
+
+  // Anonymous session id, set client-side (e.g. a cookie/localStorage UUID)
+  // and sent with every tracked event — works for both guests and logged-in
+  // users so conversion can be measured across the whole funnel.
+  sessionId String
+
+  userId String? // set once the visitor is known/logged in, if applicable
+  path    String // e.g. "/products/nataraja-12in"
+
+  createdAt DateTime @default(now())
+
+  @@index([sessionId])
+  @@index([createdAt])
+  @@map("page_view")
+}
+

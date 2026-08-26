@@ -1,0 +1,134 @@
+services:
+  postgres:
+    image: postgres:18.4
+    container_name: triveniarts-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-triveniarts}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-triveniarts}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - triveniarts_postgres_data:/var/lib/postgresql
+      # SQL files placed here run once, in filename order, on first boot
+      # (empty data dir only). Migration tooling should be used for anything
+      # after that — see db/README. 000_create_inngest_db.sql provisions a
+      # second database for Inngest's own state (separate from the app's
+      # POSTGRES_DB), since Postgres only auto-creates one DB per container.
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-triveniarts} -d ${POSTGRES_DB:-triveniarts}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - triveniarts
+
+  # Valkey: Redis-protocol-compatible, BSD-3-Clause licensed (Linux Foundation
+  # fork of Redis 7.2). Used here for caching + as the backing store for
+  # BullMQ-style queues if needed later, Better Auth session storage, and
+  # Inngest's queue/state store.
+  # ioredis/node-redis clients work against it unchanged.
+  valkey:
+    image: valkey/valkey:9.1.1-alpine
+    container_name: triveniarts-valkey
+    restart: unless-stopped
+    command: >
+      valkey-server
+      --requirepass ${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}
+      --appendonly yes
+    ports:
+      - "${VALKEY_PORT:-6379}:6379"
+    volumes:
+      - triveniarts_valkey_data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-a", "${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - triveniarts
+
+  # Self-hosted Inngest: durable orchestration for the WhatsApp
+  # message-handling pipeline (agent call -> reply -> usage logging), with
+  # retries, per-sender concurrency control, and a run dashboard.
+  #
+  # SECURITY: the dashboard/GraphQL API on 8288 ships with NO built-in auth
+  # in self-hosted mode. Do not expose this port publicly — keep it behind
+  # your own reverse-proxy auth, a VPN, or bind it to localhost only in
+  # production (e.g. "127.0.0.1:8288:8288" instead of "8288:8288").
+  inngest:
+    image: inngest/inngest:v1.12.1
+    container_name: triveniarts-inngest
+    restart: unless-stopped
+    command: >
+      inngest start
+      --host 0.0.0.0
+      --postgres-uri ${INNGEST_POSTGRES_URI}
+      --redis-uri ${INNGEST_REDIS_URI}
+    environment:
+      # Must be hex strings (0-9, a-f), even length. Generate with:
+      #   openssl rand -hex 16
+      # These authenticate your app's Inngest SDK client to this server —
+      # they are NOT related to WHATSAPP_APP_SECRET or any Meta credential.
+      INNGEST_EVENT_KEY: ${INNGEST_EVENT_KEY:?INNGEST_EVENT_KEY}
+      INNGEST_SIGNING_KEY: ${INNGEST_SIGNING_KEY:?INNGEST_SIGNING_KEY}
+    ports:
+      - "3200:8288" # Dashboard + Event API + GraphQL API — see SECURITY note above
+      - "3201:8289" # Connect WebSocket gateway
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    networks:
+      - triveniarts
+    healthcheck:
+      # Use curl to check the HTTP endpoint; inngest startup is slower
+      # so give it 60s before starting checks, and allow more retries.
+      test: ["CMD", "curl", "-f", "http://localhost:8288"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 60s
+
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    ports:
+      - "9000:9000" # S3 API
+      - "9001:9001" # Web console
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:-minioadmin}
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # One-shot container that creates the product-images bucket and makes it
+  # publicly readable (so <img src> works without presigned URLs), then exits.
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+        mc alias set local http://minio:9000 ${S3_ACCESS_KEY_ID:-minioadmin} ${S3_SECRET_ACCESS_KEY:-minioadmin};
+        mc mb --ignore-existing local/${S3_BUCKET:-product-images};
+        mc anonymous set download local/${S3_BUCKET:-product-images};
+      "
+networks:
+  triveniarts:
+    driver: bridge
+
+volumes:
+  triveniarts_postgres_data:
+  triveniarts_valkey_data:
+  minio_data:

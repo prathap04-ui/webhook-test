@@ -1,0 +1,387 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+
+// ============================================================
+// AUTH (Better Auth core schema)
+// ============================================================
+
+model User {
+  id            String    @id
+  name          String
+  email         String
+  emailVerified Boolean   @default(false)
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // NEW — role-based access control
+  role          String    @default("user") // "user" | "artisan" | "admin"
+
+  // NEW — required by Better Auth's admin plugin (ban/unban support)
+  banned        Boolean?  @default(false)
+  banReason     String?
+  banExpires    DateTime?
+
+  sessions      Session[]
+  accounts      Account[]
+
+  // e-commerce relations
+  cart          Cart?
+  wishlist      Wishlist?
+  orders        Order[]
+
+  // NEW — if a user has role "artisan", link them to their Artisan profile
+  artisanProfileId String?  @unique
+  artisanProfile    Artisan? @relation(fields: [artisanProfileId], references: [id])
+
+  applications          ArtisanApplication[]
+  reviewedApplications  ArtisanApplication[] @relation("ArtisanApplicationReviewer")
+
+
+  @@unique([email])
+  @@map("user")
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // NEW — required by Better Auth's admin plugin (impersonation support)
+  impersonatedBy String?
+
+  @@unique([token])
+  @@index([userId])
+  @@map("session")
+}
+
+// NOTE: fixed to match Better Auth's actual core schema.
+// The original had an `issuer` field and a unique on
+// [issuer, accountId] — Better Auth expects `accountId` +
+// `providerId` with a unique on [providerId, accountId].
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@unique([providerId, accountId])
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+// ============================================================
+// CATALOG
+// ============================================================
+
+enum ProductCategory {
+  bronze
+  printed
+  pooja
+}
+
+model Product {
+  id          String          @id @default(cuid())
+  slug        String          @unique
+  name        String
+  deity       String
+  category    ProductCategory
+  description String
+  heightIn    Float
+  weightKg    Float
+  price       Decimal         @db.Decimal(10, 2)
+  stock       Int             @default(0)
+
+  artisanId   String?
+  artisan     Artisan?        @relation(fields: [artisanId], references: [id])
+
+  images      ProductImage[]
+  cartItems   CartItem[]
+  wishlistItems WishlistItem[]
+  orderItems  OrderItem[]
+
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  @@index([category])
+  @@index([artisanId])
+  @@map("products")
+}
+
+/// Each product can have up to 4 images (enforced at the app layer —
+/// see note below). `position` controls display order: 0 is the
+/// primary/cover image shown on product list cards.
+model ProductImage {
+  id        String  @id @default(cuid())
+  url       String
+  position  Int     @default(0)
+
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  productId String
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+
+  @@unique([productId, position])
+  @@index([productId])
+  @@map("product_images")
+}
+
+// ============================================================
+// ARTISAN (seller/maker details + GST)
+// ============================================================
+
+
+model Artisan {
+  id            String    @id @default(cuid())
+  name          String
+  slug          String    @unique
+  bio           String?
+  photoUrl      String?
+  location      String?
+
+  gstNumber     String?   @unique
+  legalName     String?
+  panNumber     String?
+  gstRegistered Boolean   @default(false)
+
+  email         String?
+  phone         String?
+
+  bankAccountNumber String?
+  bankIfsc          String?
+
+  products      Product[]
+
+  // NEW — the user account that owns/manages this artisan profile
+  user          User?
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([gstNumber])
+  @@map("artisans")
+}
+
+// ============================================================
+// CART
+// ============================================================
+
+model Cart {
+  id        String     @id @default(cuid())
+  userId    String     @unique
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  items     CartItem[]
+
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  @@map("carts")
+}
+
+model CartItem {
+  id        String   @id @default(cuid())
+  cartId    String
+  cart      Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
+
+  productId String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  quantity  Int      @default(1)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([cartId, productId])
+  @@index([cartId])
+  @@index([productId])
+  @@map("cart_items")
+}
+
+// ============================================================
+// WISHLIST
+// ============================================================
+
+model Wishlist {
+  id        String         @id @default(cuid())
+  userId    String         @unique
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  items     WishlistItem[]
+
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  @@map("wishlists")
+}
+
+model WishlistItem {
+  id          String   @id @default(cuid())
+  wishlistId  String
+  wishlist    Wishlist @relation(fields: [wishlistId], references: [id], onDelete: Cascade)
+
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  createdAt   DateTime @default(now())
+
+  @@unique([wishlistId, productId])
+  @@index([wishlistId])
+  @@index([productId])
+  @@map("wishlist_items")
+}
+
+// ============================================================
+// ORDERS
+// ============================================================
+
+enum OrderStatus {
+  pending
+  confirmed
+  processing
+  shipped
+  delivered
+  cancelled
+  refunded
+}
+
+model Order {
+  id              String      @id @default(cuid())
+  orderNumber     String      @unique @default(cuid())
+
+  userId          String
+  user            User        @relation(fields: [userId], references: [id])
+
+  status          OrderStatus @default(pending)
+
+  items           OrderItem[]
+
+  // pricing snapshot (in case product prices change later)
+  subtotal        Decimal     @db.Decimal(10, 2)
+  taxAmount       Decimal     @db.Decimal(10, 2) @default(0)
+  shippingAmount  Decimal     @db.Decimal(10, 2) @default(0)
+  total           Decimal     @db.Decimal(10, 2)
+
+  // shipping address snapshot — flattened, extend as needed
+  shippingName    String
+  shippingPhone   String
+  shippingLine1   String
+  shippingLine2   String?
+  shippingCity    String
+  shippingState   String
+  shippingPincode String
+  shippingCountry String      @default("IN")
+
+  // payment — placeholder, wire up later
+  paymentStatus   String      @default("unpaid")
+  paymentMethod   String?
+  paymentRef      String?
+
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([userId])
+  @@index([status])
+  @@map("orders")
+}
+
+model OrderItem {
+  id          String   @id @default(cuid())
+  orderId     String
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id])
+
+  // snapshot fields — preserved even if product changes/deletes later
+  productName String
+  unitPrice   Decimal  @db.Decimal(10, 2)
+  quantity    Int
+
+  createdAt   DateTime @default(now())
+
+  @@index([orderId])
+  @@index([productId])
+  @@map("order_items")
+}
+
+enum ArtisanApplicationStatus {
+  pending
+  approved
+  rejected
+}
+
+model ArtisanApplication {
+  id        String                   @id @default(cuid())
+
+  userId    String
+  user      User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  status    ArtisanApplicationStatus @default(pending)
+
+  // application form fields — the info needed to review + eventually
+  // seed the Artisan profile once approved
+  businessName String
+  bio          String?
+  location     String?
+  phone        String
+  email        String
+
+  gstNumber    String?
+  legalName    String?
+  panNumber    String?
+
+  // set when an admin reviews the application
+  reviewedById String?
+  reviewedBy   User?                 @relation("ArtisanApplicationReviewer", fields: [reviewedById], references: [id])
+  reviewedAt   DateTime?
+  rejectionReason String?
+
+  createdAt DateTime                 @default(now())
+  updatedAt DateTime                 @updatedAt
+
+  @@index([userId])
+  @@index([status])
+  @@map("artisan_applications")
+}

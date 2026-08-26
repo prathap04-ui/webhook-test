@@ -1,0 +1,36 @@
+{
+  "name": "@paprflare/cache",
+  "version": "0.1.0",
+  "module": "index.ts",
+  "type": "module",
+  "private": true,
+  "types": "./dist/index.d.ts",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.js"
+    },
+    "./client1": {
+      "types": "./dist/client1.d.ts",
+      "import": "./dist/client1.js",
+      "require": "./dist/client1.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@paprflare/core": "workspace:*",
+    "@client1/db": "workspace:*"
+  },
+  "peerDependencies": {
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "ioredis": "^6.0.0",
+    "tsup": "^8.5.1"
+  }
+}
